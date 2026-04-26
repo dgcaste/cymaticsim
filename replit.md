@@ -19,31 +19,31 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 ## Artifacts
 
 ### Cymatic Plate Simulator (`artifacts/cymatic-plate`)
-A fully client-side physics simulation app for exploring Chladni/cymatic patterns on vibrating plates.
+A fully client-side physics simulation app for exploring Chladni/cymatic patterns on vibrating plates. Uses a real driven 2D wave PDE (not a synthetic formula) so patterns settle to a steady state and respect plate edges.
 
 **Features:**
 - 5 plate shapes: circle, square, rectangle, triangle, hexagon
-- Adjustable plate size (40–95%)
-- Speaker position: presets (center, edges, corner) or click-to-place anywhere on the plate
+- Plate size in real units: 10–100 cm slider
+- Speaker position: presets (center, edges, corner) or click-to-place anywhere on the plate (clamped to nearest interior point)
 - Frequency range: 20–2000 Hz with preset shortcuts
 - 4 visualization modes:
-  - **Amplitude Heatmap**: steady-state wave amplitude using Chladni standing wave formula
-  - **Sand Simulation**: particle-based Chladni figure formation (2500 particles migrating to nodal lines)
-  - **Water Bowl**: 2D finite-difference wave PDE simulation on the plate surface
-  - **Time-lapse**: wave propagation + reflections from pulsed excitation in super slow motion
+  - **Amplitude Heatmap**: time-averaged RMS of a continuously-driven wave field (inferno colormap). Stable steady state.
+  - **Sand Simulation**: particles descend the gradient of the RMS field and settle on nodal minima.
+  - **Water Bowl**: live displacement of the driven field with directional shading, like light on a rippling surface.
+  - **Time-lapse**: pulsed impulse excitation, real-time pulse cadence (~3.5 s), with an adjustable time-dilation slider (1× to 1000× slower) and a sub-renderer picker (heatmap/sand/water) for what each pulse renders as.
 
 **Architecture:**
-- `src/lib/waveSimulation.ts` — core Chladni amplitude formula, plate masks, speaker positioning
-- `src/lib/wavePhysics.ts` — 2D finite-difference wave PDE grid (for water/timelapse modes)
-- `src/lib/sandParticles.ts` — particle system moving along amplitude gradients
-- `src/components/HeatmapRenderer.tsx` — canvas heatmap with color mapping
-- `src/components/SandRenderer.tsx` — canvas particle renderer
-- `src/components/WaterRenderer.tsx` — canvas water surface with reflections/highlights
-- `src/components/TimelapseRenderer.tsx` — pulsed wave propagation with edge reflection highlighting
-- `src/components/PlateCanvas.tsx` — mode dispatch + click-to-place speaker
-- `src/components/ControlPanel.tsx` — all simulator controls
-- `src/components/InfoPanel.tsx` — frequency/mode info display
-- `src/pages/SimulatorPage.tsx` — main page, responsive layout
+- `src/lib/cymaticEngine.ts` — driven wave PDE engine. 180×180 Float32Array buffers (prev/cur/next) with rotation, Dirichlet boundary (mask-aware 5-point Laplacian), soft sinusoidal source for continuous mode, Gaussian impulse for pulsed mode, RMS accumulator for steady-state. CFL-stable at speed=0.5 / dt=1.
+- `src/lib/waveSimulation.ts` — `SimConfig` types, plate-shape masks, `cmToCells` size mapping (10–100 cm → 18–92% of grid), speaker presets, `nearestInsidePoint` for click-to-place clamping.
+- `src/lib/sandParticles.ts` — particle system moving down the field gradient (toward minima) with damping and a settle threshold; particles stay put once on a node.
+- `src/components/HeatmapRenderer.tsx` — RMS field, inferno colormap.
+- `src/components/SandRenderer.tsx` — sand particles over RMS gradient.
+- `src/components/WaterRenderer.tsx` — live displacement with directional shading.
+- `src/components/TimelapseRenderer.tsx` — pulse triggered on a real-time clock (decoupled from sim-time so dilation only changes propagation speed, not pulse rate). Sub-renderer dispatches to a heatmap/water/sand drawing pass.
+- `src/components/PlateCanvas.tsx` — mode dispatch + click-to-place speaker.
+- `src/components/ControlPanel.tsx` — all controls including cm slider, log-scale time-dilation slider with presets, and the time-lapse sub-renderer picker (only shown in time-lapse mode).
+- `src/components/InfoPanel.tsx` — mode-specific stats (frequency, wavelength, plate size, half-waves across).
+- `src/pages/SimulatorPage.tsx` — main page, responsive layout.
 
 ## Key Commands
 

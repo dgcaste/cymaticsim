@@ -1,21 +1,27 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import type { SimConfig, PlateShape, VisualizationMode } from "@/lib/waveSimulation";
-import { getSpeakerPixelPos } from "@/lib/waveSimulation";
+import {
+  getSpeakerPixelPos,
+  cmToCells,
+  createMask,
+  nearestInsidePoint,
+} from "@/lib/waveSimulation";
+import { GRID } from "@/lib/cymaticEngine";
 import { PlateCanvas } from "@/components/PlateCanvas";
 import { ControlPanel } from "@/components/ControlPanel";
 import { InfoPanel } from "@/components/InfoPanel";
 
-const DEFAULT_GRID = 160;
-
 const defaultConfig = (): SimConfig => {
-  const [sx, sy] = getSpeakerPixelPos("center", DEFAULT_GRID, "circle", 80);
+  const [sx, sy] = getSpeakerPixelPos("center", GRID, cmToCells(40, GRID));
   return {
     shape: "circle" as PlateShape,
-    size: 80,
+    sizeCm: 40,
     speakerX: sx,
     speakerY: sy,
     frequency: 440,
     mode: "heatmap" as VisualizationMode,
+    timeDilation: 0.1,
+    timelapseRender: "heatmap",
   };
 };
 
@@ -40,13 +46,35 @@ export default function SimulatorPage() {
     return () => window.removeEventListener("resize", updateSize);
   }, []);
 
+  const mask = useMemo(
+    () => createMask(config.shape, GRID, cmToCells(config.sizeCm, GRID)),
+    [config.shape, config.sizeCm],
+  );
+
   const handleConfigChange = useCallback((partial: Partial<SimConfig>) => {
-    setConfig(prev => ({ ...prev, ...partial }));
+    setConfig(prev => {
+      const next = { ...prev, ...partial };
+      if (partial.shape !== undefined || partial.sizeCm !== undefined) {
+        const newMask = createMask(
+          next.shape,
+          GRID,
+          cmToCells(next.sizeCm, GRID),
+        );
+        const [sx, sy] = nearestInsidePoint(newMask, GRID, next.speakerX, next.speakerY);
+        next.speakerX = sx;
+        next.speakerY = sy;
+      }
+      return next;
+    });
   }, []);
 
-  const handleSpeakerClick = useCallback((x: number, y: number) => {
-    setConfig(prev => ({ ...prev, speakerX: x, speakerY: y }));
-  }, []);
+  const handleSpeakerClick = useCallback(
+    (x: number, y: number) => {
+      const [sx, sy] = nearestInsidePoint(mask, GRID, x, y);
+      setConfig(prev => ({ ...prev, speakerX: sx, speakerY: sy }));
+    },
+    [mask],
+  );
 
   const handleReset = useCallback(() => {
     setConfig(defaultConfig());
@@ -60,7 +88,7 @@ export default function SimulatorPage() {
             Cymatic Plate Simulator
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Explore standing wave patterns on vibrating plates
+            Real-time wave PDE on a clamped plate · Chladni patterns settle into steady state
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -70,7 +98,7 @@ export default function SimulatorPage() {
       </header>
 
       <main className="flex-1 flex flex-col lg:flex-row gap-0">
-        <aside className="w-full lg:w-72 xl:w-80 border-b lg:border-b-0 lg:border-r border-border p-5 flex flex-col">
+        <aside className="w-full lg:w-80 xl:w-96 border-b lg:border-b-0 lg:border-r border-border p-5 flex flex-col">
           <ControlPanel
             config={config}
             running={running}
@@ -106,10 +134,10 @@ export default function SimulatorPage() {
 
 const NOTABLE_FREQUENCIES = [
   { freq: 50, label: "Rumble", note: "Deep resonance, large nodal regions" },
-  { freq: 110, label: "Low A", note: "Simple 2-lobe pattern" },
+  { freq: 110, label: "Low A", note: "Simple low-mode pattern" },
   { freq: 220, label: "A3", note: "Moderate complexity" },
   { freq: 432, label: "432 Hz", note: "Classic Chladni demo frequency" },
-  { freq: 440, label: "A4 Concert", note: "Standard tuning, beautiful star pattern" },
+  { freq: 440, label: "A4 Concert", note: "Standard tuning" },
   { freq: 528, label: "528 Hz", note: "Solfeggio frequency" },
   { freq: 880, label: "A5", note: "High harmonic, fine nodal lines" },
   { freq: 1200, label: "1.2 kHz", note: "Complex interference" },

@@ -3,6 +3,7 @@ import { SandRenderer } from "./SandRenderer";
 import { WaterRenderer } from "./WaterRenderer";
 import { TimelapseRenderer } from "./TimelapseRenderer";
 import type { SimConfig, VisualizationMode } from "@/lib/waveSimulation";
+import { GRID } from "@/lib/cymaticEngine";
 
 interface Props {
   config: SimConfig;
@@ -16,7 +17,6 @@ export function PlateCanvas({ config, running, canvasSize, onSpeakerClick }: Pro
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / rect.width;
     const relY = (e.clientY - rect.top) / rect.height;
-    const GRID = 160;
     onSpeakerClick(relX * GRID, relY * GRID);
   };
 

@@ -1,7 +1,24 @@
 import { useEffect, useRef, useCallback } from "react";
-import { createMask } from "@/lib/waveSimulation";
-import type { SimConfig } from "@/lib/waveSimulation";
-import { createWaveGrid, stepWaveGrid, exciteWaveGrid } from "@/lib/wavePhysics";
+import type { MutableRefObject } from "react";
+import { createMask, cmToCells } from "@/lib/waveSimulation";
+import {
+  GRID,
+  createEngine,
+  resetEngineState,
+  stepPulsed,
+  triggerPulse,
+  getAbsMax,
+  type CymaticEngine,
+} from "@/lib/cymaticEngine";
+import {
+  createSandParticles,
+  updateSand,
+  type SandParticle,
+} from "@/lib/sandParticles";
+import type { SimConfig, TimelapseRender } from "@/lib/waveSimulation";
+
+const PARTICLE_COUNT = 1800;
+const PULSE_INTERVAL_MS = 3500;
 
 interface Props {
   config: SimConfig;
@@ -9,122 +26,116 @@ interface Props {
   canvasSize: number;
 }
 
-const GRID = 160;
-
 export function TimelapseRenderer({ config, running, canvasSize }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
   const animRef = useRef<number>(0);
-  const frameRef = useRef(0);
-  const waveGridRef = useRef(createWaveGrid(GRID, GRID));
-  const maskRef = useRef(createMask(config.shape, GRID, config.size));
-  const pulseCountRef = useRef(0);
+  const engineRef = useRef(
+    createEngine(GRID, GRID, createMask("circle", GRID, cmToCells(80, GRID))),
+  );
+  const stepAccumRef = useRef(0);
+  const particlesRef = useRef<SandParticle[]>([]);
+  const peakRef = useRef(0.5);
+  const lastPulseClockRef = useRef(0);
+  const lastFrameClockRef = useRef(0);
 
   useEffect(() => {
-    maskRef.current = createMask(config.shape, GRID, config.size);
-    waveGridRef.current = createWaveGrid(GRID, GRID);
-    frameRef.current = 0;
-    pulseCountRef.current = 0;
-  }, [config.shape, config.size, config.speakerX, config.speakerY]);
+    const cells = cmToCells(config.sizeCm, GRID);
+    const mask = createMask(config.shape, GRID, cells);
+    engineRef.current = createEngine(GRID, GRID, mask);
+    particlesRef.current = createSandParticles(PARTICLE_COUNT, mask, GRID);
+    stepAccumRef.current = 0;
+    peakRef.current = 0.5;
+    lastPulseClockRef.current = 0;
+    lastFrameClockRef.current = 0;
+  }, [config.shape, config.sizeCm]);
+
+  useEffect(() => {
+    resetEngineState(engineRef.current);
+    particlesRef.current = createSandParticles(
+      PARTICLE_COUNT,
+      engineRef.current.mask,
+      GRID,
+    );
+    stepAccumRef.current = 0;
+    peakRef.current = 0.5;
+    lastPulseClockRef.current = 0;
+    lastFrameClockRef.current = 0;
+  }, [config.speakerX, config.speakerY, config.timelapseRender]);
 
   const render = useCallback(() => {
+    const eng = engineRef.current;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const mask = maskRef.current;
-    const waveGrid = waveGridRef.current;
-    const frame = frameRef.current;
+    const now = performance.now();
+    if (lastFrameClockRef.current === 0) lastFrameClockRef.current = now;
+    const realDt = Math.min(100, now - lastFrameClockRef.current);
+    lastFrameClockRef.current = now;
 
-    const pulsePeriod = Math.max(30, Math.round(180 / (config.frequency / 100)));
-    if (frame % pulsePeriod === 0) {
-      exciteWaveGrid(waveGrid, config.speakerX, config.speakerY, 2.5, 3);
-      pulseCountRef.current++;
-    }
+    if (running) {
+      if (lastPulseClockRef.current === 0 || now - lastPulseClockRef.current >= PULSE_INTERVAL_MS) {
+        triggerPulse(eng, config.speakerX, config.speakerY, 4.0, 2.5);
+        lastPulseClockRef.current = now;
+      }
 
-    for (let i = 0; i < 2; i++) {
-      stepWaveGrid(waveGrid, mask, 0.9985, 0.42);
-    }
+      const baseStepsPerSecond = 300;
+      stepAccumRef.current += (realDt / 1000) * baseStepsPerSecond * config.timeDilation;
+      const steps = Math.floor(stepAccumRef.current);
+      stepAccumRef.current -= steps;
 
-    const imageData = ctx.createImageData(GRID, GRID);
-    const data = imageData.data;
-    const maxAmp = 0.8;
+      if (steps > 0) {
+        stepPulsed(eng, {
+          speed: 0.5,
+          damping: 0.9985,
+          dt: 1.0,
+          subSteps: Math.min(steps, 50),
+        });
 
-    for (let y = 0; y < GRID; y++) {
-      for (let x = 0; x < GRID; x++) {
-        const idx = y * GRID + x;
-        const pIdx = idx * 4;
-
-        if (!mask[y][x]) {
-          data[pIdx] = 8;
-          data[pIdx + 1] = 10;
-          data[pIdx + 2] = 16;
-          data[pIdx + 3] = 255;
-          continue;
+        if (config.timelapseRender === "sand") {
+          const absField = absFieldFromCurrent(eng);
+          const fieldMax = Math.max(...absField) || 1;
+          updateSand(particlesRef.current, {
+            field: absField,
+            mask: eng.mask,
+            gridSize: GRID,
+            fieldMax,
+            strength: 1.2,
+            jitter: 0.5,
+            damping: 0.8,
+            settleThreshold: 0.08,
+          });
         }
-
-        const h = waveGrid.current[idx];
-        const norm = Math.max(-1, Math.min(1, h / maxAmp));
-
-        const [r, g, b] = timelapseColor(norm);
-        data[pIdx] = r;
-        data[pIdx + 1] = g;
-        data[pIdx + 2] = b;
-        data[pIdx + 3] = 255;
       }
     }
 
-    const tmpCanvas = document.createElement("canvas");
-    tmpCanvas.width = GRID;
-    tmpCanvas.height = GRID;
-    const tmpCtx = tmpCanvas.getContext("2d")!;
-    tmpCtx.putImageData(imageData, 0, 0);
+    const absMax = getAbsMax(eng.current);
+    peakRef.current = peakRef.current * 0.92 + Math.max(absMax, 0.05) * 0.08;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(tmpCanvas, 0, 0, canvas.width, canvas.height);
-
-    drawEdgeReflections(ctx, waveGrid.current, mask, canvas.width, canvas.height);
-
-    const sx = (config.speakerX / GRID) * canvas.width;
-    const sy = (config.speakerY / GRID) * canvas.height;
-
-    const pulseFade = Math.max(0, 1 - ((frame % pulsePeriod) / pulsePeriod) * 1.5);
-    if (pulseFade > 0) {
-      ctx.beginPath();
-      ctx.arc(sx, sy, 5 + (1 - pulseFade) * 20, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(255, 255, 100, ${pulseFade * 0.8})`;
-      ctx.lineWidth = 2;
-      ctx.stroke();
+    if (config.timelapseRender === "heatmap" || config.timelapseRender === "water") {
+      renderField(ctx, eng, peakRef.current, config.timelapseRender, offscreenRef, canvas.width, canvas.height);
+    } else {
+      renderSandField(ctx, eng, particlesRef.current, canvas.width, canvas.height);
     }
 
-    ctx.beginPath();
-    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255, 220, 50, 0.9)";
-    ctx.fill();
+    drawSpeaker(ctx, config.speakerX, config.speakerY, canvas.width, canvas.height, eng.simTime - eng.lastPulseTime);
 
-    ctx.fillStyle = "rgba(180, 200, 255, 0.7)";
+    ctx.fillStyle = "rgba(180,200,255,0.75)";
     ctx.font = "11px Inter, sans-serif";
-    ctx.fillText(`Pulse #${pulseCountRef.current}`, 8, canvas.height - 8);
-
-    frameRef.current++;
-  }, [config]);
+    const speedTxt = config.timeDilation >= 1 ? "1×" : `${(1 / config.timeDilation).toFixed(0)}× slower`;
+    ctx.fillText(`Pulse #${eng.pulseCount} · ${speedTxt}`, 10, canvas.height - 10);
+  }, [config, running]);
 
   useEffect(() => {
-    if (!running) {
-      render();
-      return;
-    }
-
     const loop = () => {
       render();
       animRef.current = requestAnimationFrame(loop);
     };
-
     animRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animRef.current);
-  }, [running, render]);
+  }, [render]);
 
   return (
     <canvas
@@ -132,62 +143,159 @@ export function TimelapseRenderer({ config, running, canvasSize }: Props) {
       width={canvasSize}
       height={canvasSize}
       className="rounded-lg w-full h-full"
+      data-testid="canvas-timelapse"
     />
   );
 }
 
-function timelapseColor(norm: number): [number, number, number] {
-  if (norm > 0) {
-    const t = norm;
+function absFieldFromCurrent(eng: CymaticEngine): Float32Array {
+  const out = new Float32Array(eng.current.length);
+  for (let i = 0; i < out.length; i++) {
+    const v = eng.current[i];
+    out[i] = v < 0 ? -v : v;
+  }
+  return out;
+}
+
+function renderField(
+  ctx: CanvasRenderingContext2D,
+  eng: CymaticEngine,
+  peak: number,
+  mode: TimelapseRender,
+  offscreenRef: React.MutableRefObject<HTMLCanvasElement | null>,
+  W: number,
+  H: number,
+) {
+  if (!offscreenRef.current) {
+    const oc = document.createElement("canvas");
+    oc.width = GRID;
+    oc.height = GRID;
+    offscreenRef.current = oc;
+  }
+  const offscreen = offscreenRef.current;
+  const offCtx = offscreen.getContext("2d")!;
+  const imageData = offCtx.createImageData(GRID, GRID);
+  const data = imageData.data;
+  const norm = peak || 1;
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const idx = y * GRID + x;
+      const pIdx = idx * 4;
+      if (!eng.mask[y][x]) {
+        data[pIdx] = 8;
+        data[pIdx + 1] = 12;
+        data[pIdx + 2] = 18;
+        data[pIdx + 3] = 255;
+        continue;
+      }
+      const v = eng.current[idx] / norm;
+      const clamped = Math.max(-1.5, Math.min(1.5, v));
+      let r: number, g: number, b: number;
+      if (mode === "heatmap") {
+        [r, g, b] = divergingColor(clamped);
+      } else {
+        const xPrev = x > 0 ? eng.current[idx - 1] / norm : v;
+        const yPrev = y > 0 ? eng.current[idx - GRID] / norm : v;
+        const slope = clamped - 0.6 * xPrev - 0.4 * yPrev;
+        const baseR = 12;
+        const baseG = 36;
+        const baseB = 78;
+        const highlight = Math.max(0, slope) * 220;
+        const shadow = Math.max(0, -slope) * 50;
+        const surfaceTint = Math.max(0, clamped) * 60;
+        r = Math.min(255, Math.max(0, baseR - shadow + highlight * 0.6));
+        g = Math.min(255, Math.max(0, baseG - shadow * 0.5 + highlight * 0.85 + surfaceTint));
+        b = Math.min(255, Math.max(0, baseB + surfaceTint * 1.2 + highlight * 0.9));
+      }
+      data[pIdx] = r;
+      data[pIdx + 1] = g;
+      data[pIdx + 2] = b;
+      data[pIdx + 3] = 255;
+    }
+  }
+  offCtx.putImageData(imageData, 0, 0);
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(offscreen, 0, 0, W, H);
+}
+
+function renderSandField(
+  ctx: CanvasRenderingContext2D,
+  eng: CymaticEngine,
+  particles: SandParticle[],
+  W: number,
+  H: number,
+) {
+  ctx.fillStyle = "#0a0e16";
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "#13182a";
+  ctx.beginPath();
+  const cellSize = W / GRID;
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      if (eng.mask[y][x]) {
+        ctx.rect(x * cellSize, y * cellSize, cellSize + 0.5, cellSize + 0.5);
+      }
+    }
+  }
+  ctx.fill();
+
+  const scale = W / GRID;
+  for (const p of particles) {
+    const px = p.x * scale;
+    const py = p.y * scale;
+    ctx.beginPath();
+    ctx.arc(px, py, p.radius * 0.9, 0, Math.PI * 2);
+    ctx.fillStyle = p.settled ? "#f5e6c0" : "rgba(245,230,192,0.65)";
+    ctx.fill();
+  }
+}
+
+function divergingColor(v: number): [number, number, number] {
+  const a = Math.abs(v);
+  const intensity = Math.min(1, a);
+  if (v >= 0) {
     return [
-      Math.round(10 + t * 245),
-      Math.round(40 + t * 200),
-      Math.round(200 - t * 50),
+      Math.round(40 + intensity * 215),
+      Math.round(20 + intensity * 130),
+      Math.round(15 + intensity * 30),
     ];
   } else {
-    const t = -norm;
     return [
-      Math.round(10 + t * 100),
-      Math.round(40 - t * 20),
-      Math.round(200 - t * 100),
+      Math.round(15 + intensity * 30),
+      Math.round(40 + intensity * 130),
+      Math.round(40 + intensity * 215),
     ];
   }
 }
 
-function drawEdgeReflections(
+function drawSpeaker(
   ctx: CanvasRenderingContext2D,
-  grid: Float32Array,
-  mask: boolean[][],
+  sx: number,
+  sy: number,
   W: number,
-  H: number
-): void {
-  const GW = mask[0].length;
-  const GH = mask.length;
-  const scaleX = W / GW;
-  const scaleY = H / GH;
-
-  ctx.save();
-  ctx.globalCompositeOperation = "screen";
-
-  for (let y = 1; y < GH - 1; y++) {
-    for (let x = 1; x < GW - 1; x++) {
-      if (!mask[y][x]) continue;
-
-      const isEdge =
-        !mask[y - 1]?.[x] || !mask[y + 1]?.[x] ||
-        !mask[y]?.[x - 1] || !mask[y]?.[x + 1];
-
-      if (isEdge) {
-        const h = grid[y * GW + x];
-        const absH = Math.abs(h);
-        if (absH > 0.3) {
-          ctx.globalAlpha = absH * 0.35;
-          ctx.fillStyle = h > 0 ? "rgba(100, 180, 255, 1)" : "rgba(180, 80, 255, 1)";
-          ctx.fillRect(x * scaleX - 1, y * scaleY - 1, scaleX + 2, scaleY + 2);
-        }
-      }
-    }
+  H: number,
+  timeSinceLastPulse: number,
+) {
+  const x = (sx / GRID) * W;
+  const y = (sy / GRID) * H;
+  if (timeSinceLastPulse >= 0 && timeSinceLastPulse < 80) {
+    const t = timeSinceLastPulse / 80;
+    ctx.beginPath();
+    ctx.arc(x, y, 8 + t * 14, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255,225,90,${0.6 * (1 - t)})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
   }
-
-  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255,225,90,0.95)";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(0,0,0,0.5)";
+  ctx.stroke();
 }

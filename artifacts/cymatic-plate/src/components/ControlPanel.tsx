@@ -1,6 +1,17 @@
-import { useState } from "react";
-import type { PlateShape, SpeakerPosition, VisualizationMode, SimConfig } from "@/lib/waveSimulation";
-import { getSpeakerPixelPos } from "@/lib/waveSimulation";
+import type {
+  PlateShape,
+  SpeakerPosition,
+  VisualizationMode,
+  SimConfig,
+  TimelapseRender,
+} from "@/lib/waveSimulation";
+import {
+  getSpeakerPixelPos,
+  cmToCells,
+  MIN_CM,
+  MAX_CM,
+} from "@/lib/waveSimulation";
+import { GRID } from "@/lib/cymaticEngine";
 
 interface Props {
   config: SimConfig;
@@ -28,10 +39,16 @@ const SPEAKER_POSITIONS: { value: SpeakerPosition; label: string }[] = [
 ];
 
 const MODES: { value: VisualizationMode; label: string; description: string }[] = [
-  { value: "heatmap", label: "Amplitude", description: "Heatmap of wave amplitude" },
-  { value: "sand", label: "Sand", description: "Sand grains migrating to nodes" },
-  { value: "water", label: "Water", description: "Water surface simulation" },
-  { value: "timelapse", label: "Time-lapse", description: "Wave propagation & reflections" },
+  { value: "heatmap", label: "Amplitude", description: "Steady-state RMS heatmap" },
+  { value: "sand", label: "Sand", description: "Grains settle on nodal lines" },
+  { value: "water", label: "Water", description: "Live wave displacement" },
+  { value: "timelapse", label: "Time-lapse", description: "Slow pulse + reflections" },
+];
+
+const TIMELAPSE_SUBMODES: { value: TimelapseRender; label: string }[] = [
+  { value: "heatmap", label: "Heatmap" },
+  { value: "sand", label: "Sand" },
+  { value: "water", label: "Water" },
 ];
 
 const PRESET_FREQUENCIES = [
@@ -43,15 +60,36 @@ const PRESET_FREQUENCIES = [
   { label: "1760 Hz", value: 1760 },
 ];
 
+const DILATION_PRESETS = [
+  { label: "1×", value: 1 },
+  { label: "10×", value: 0.1 },
+  { label: "50×", value: 0.02 },
+  { label: "200×", value: 0.005 },
+  { label: "1000×", value: 0.001 },
+];
+
+function activeSpeakerPreset(config: SimConfig): SpeakerPosition | null {
+  const cells = cmToCells(config.sizeCm, GRID);
+  for (const sp of SPEAKER_POSITIONS) {
+    const [tx, ty] = getSpeakerPixelPos(sp.value, GRID, cells);
+    if (Math.abs(tx - config.speakerX) < 1.5 && Math.abs(ty - config.speakerY) < 1.5) {
+      return sp.value;
+    }
+  }
+  return null;
+}
+
 export function ControlPanel({ config, running, onConfigChange, onToggleRunning, onReset }: Props) {
-  const [speakerPreset, setSpeakerPreset] = useState<SpeakerPosition>("center");
+  const activePreset = activeSpeakerPreset(config);
 
   const handleSpeakerPreset = (pos: SpeakerPosition) => {
-    setSpeakerPreset(pos);
-    const GRID = 160;
-    const [sx, sy] = getSpeakerPixelPos(pos, GRID, config.shape, config.size);
+    const cells = cmToCells(config.sizeCm, GRID);
+    const [sx, sy] = getSpeakerPixelPos(pos, GRID, cells);
     onConfigChange({ speakerX: sx, speakerY: sy });
   };
+
+  const dilationToSlider = (d: number) => Math.log10(d);
+  const sliderToDilation = (v: number) => Math.pow(10, v);
 
   return (
     <div className="flex flex-col gap-5 h-full overflow-y-auto pr-1">
@@ -76,19 +114,22 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
       </div>
 
       <div>
-        <SectionLabel>Plate Size <span className="text-muted-foreground font-normal">{config.size}%</span></SectionLabel>
+        <SectionLabel>
+          Plate Size <span className="text-muted-foreground font-normal">{config.sizeCm} cm</span>
+        </SectionLabel>
         <input
           type="range"
-          min={40}
-          max={95}
-          step={5}
-          value={config.size}
-          onChange={e => onConfigChange({ size: parseInt(e.target.value) })}
+          min={MIN_CM}
+          max={MAX_CM}
+          step={1}
+          value={config.sizeCm}
+          onChange={e => onConfigChange({ sizeCm: parseInt(e.target.value) })}
           className="w-full accent-primary"
           data-testid="slider-size"
         />
         <div className="flex justify-between text-xs text-muted-foreground mt-1">
-          <span>Small</span><span>Large</span>
+          <span>{MIN_CM} cm</span>
+          <span>{MAX_CM} cm</span>
         </div>
       </div>
 
@@ -101,7 +142,7 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
               onClick={() => handleSpeakerPreset(sp.value)}
               data-testid={`speaker-${sp.value}`}
               className={`py-2 rounded-md text-xs font-medium transition-all ${
-                speakerPreset === sp.value
+                activePreset === sp.value
                   ? "bg-accent text-accent-foreground"
                   : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
               }`}
@@ -110,11 +151,15 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
             </button>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Or click the plate to position speaker</p>
+        <p className="text-xs text-muted-foreground">
+          {activePreset === null ? "Custom — click anywhere on the plate to reposition" : "Or click the plate to reposition"}
+        </p>
       </div>
 
       <div>
-        <SectionLabel>Frequency <span className="text-muted-foreground font-normal">{config.frequency} Hz</span></SectionLabel>
+        <SectionLabel>
+          Frequency <span className="text-muted-foreground font-normal">{config.frequency} Hz</span>
+        </SectionLabel>
         <input
           type="range"
           min={20}
@@ -126,7 +171,8 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
           data-testid="slider-frequency"
         />
         <div className="flex justify-between text-xs text-muted-foreground mt-1">
-          <span>20 Hz</span><span>2000 Hz</span>
+          <span>20 Hz</span>
+          <span>2000 Hz</span>
         </div>
         <div className="grid grid-cols-3 gap-1 mt-2">
           {PRESET_FREQUENCIES.map(f => (
@@ -166,6 +212,67 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
           ))}
         </div>
       </div>
+
+      {config.mode === "timelapse" && (
+        <div className="border border-border rounded-lg p-3 space-y-3 bg-secondary/20">
+          <div>
+            <SectionLabel>
+              Time Dilation{" "}
+              <span className="text-muted-foreground font-normal">
+                {config.timeDilation >= 1 ? "1×" : `${(1 / config.timeDilation).toFixed(0)}× slower`}
+              </span>
+            </SectionLabel>
+            <input
+              type="range"
+              min={-3}
+              max={0}
+              step={0.05}
+              value={dilationToSlider(config.timeDilation)}
+              onChange={e =>
+                onConfigChange({ timeDilation: sliderToDilation(parseFloat(e.target.value)) })
+              }
+              className="w-full accent-primary"
+              data-testid="slider-dilation"
+            />
+            <div className="grid grid-cols-5 gap-1 mt-2">
+              {DILATION_PRESETS.map(d => (
+                <button
+                  key={d.value}
+                  onClick={() => onConfigChange({ timeDilation: d.value })}
+                  data-testid={`dilation-${d.value}`}
+                  className={`py-1 rounded text-[10px] font-medium transition-all ${
+                    Math.abs(config.timeDilation - d.value) < 1e-6
+                      ? "bg-primary/20 text-primary border border-primary/40"
+                      : "bg-secondary/50 text-secondary-foreground hover:bg-secondary"
+                  }`}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <SectionLabel>Render As</SectionLabel>
+            <div className="grid grid-cols-3 gap-1.5">
+              {TIMELAPSE_SUBMODES.map(sm => (
+                <button
+                  key={sm.value}
+                  onClick={() => onConfigChange({ timelapseRender: sm.value })}
+                  data-testid={`timelapse-${sm.value}`}
+                  className={`py-1.5 rounded text-xs font-medium transition-all ${
+                    config.timelapseRender === sm.value
+                      ? "bg-primary/20 text-primary border border-primary/40"
+                      : "bg-secondary/50 text-secondary-foreground hover:bg-secondary"
+                  }`}
+                >
+                  {sm.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="flex gap-2 mt-auto pt-2 border-t border-border">
         <button
