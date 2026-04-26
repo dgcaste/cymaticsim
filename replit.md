@@ -28,9 +28,12 @@ A fully client-side physics simulation app for exploring Chladni/cymatic pattern
 - Frequency range: 20–2000 Hz with preset shortcuts
 - 4 visualization modes:
   - **Amplitude Heatmap**: time-averaged RMS of a continuously-driven wave field (inferno colormap). Stable steady state.
-  - **Sand Simulation**: particles descend the gradient of the RMS field and settle on nodal minima.
+  - **Sand Simulation**: particles descend the gradient of the RMS field and settle on nodal minima. Grains have a physical radius and cannot overlap (spatial-hash collision pass), so they spread along nodal lines instead of clumping into dots.
   - **Water Bowl**: live displacement of the driven field with directional shading, like light on a rippling surface.
-  - **Time-lapse**: pulsed impulse excitation, real-time pulse cadence (~3.5 s), with an adjustable time-dilation slider (1× to 1000× slower) and a sub-renderer picker (heatmap/sand/water) for what each pulse renders as.
+  - **Time-lapse**: same continuous sinusoidal driving as the discrete modes, but stepped at a rate scaled by the time-dilation slider (1× to 1000× slower). RMS alpha is also scaled so the heatmap and sand sub-renderers slowly build up but converge to the same steady-state patterns as the discrete modes. Sub-renderer picker (heatmap/sand/water) chooses what to draw.
+
+**Controls:**
+- Sand grain count slider (200–4000), shown only when the active mode draws sand.
 
 **Architecture:**
 - `src/lib/cymaticEngine.ts` — driven wave PDE engine. 180×180 Float32Array buffers (prev/cur/next) with rotation, Dirichlet boundary (mask-aware 5-point Laplacian), soft sinusoidal source for continuous mode, Gaussian impulse for pulsed mode, RMS accumulator for steady-state. CFL-stable at speed=0.5 / dt=1.

@@ -22,6 +22,7 @@ const defaultConfig = (): SimConfig => {
     mode: "heatmap" as VisualizationMode,
     timeDilation: 0.1,
     timelapseRender: "heatmap",
+    sandCount: 1500,
   };
 };
 

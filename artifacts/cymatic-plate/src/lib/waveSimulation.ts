@@ -12,7 +12,11 @@ export interface SimConfig {
   mode: VisualizationMode;
   timeDilation: number;
   timelapseRender: TimelapseRender;
+  sandCount: number;
 }
+
+export const MIN_SAND = 200;
+export const MAX_SAND = 4000;
 
 export const MIN_CM = 10;
 export const MAX_CM = 100;

@@ -14,8 +14,6 @@ import {
 } from "@/lib/sandParticles";
 import type { SimConfig } from "@/lib/waveSimulation";
 
-const PARTICLE_COUNT = 2200;
-
 interface Props {
   config: SimConfig;
   running: boolean;
@@ -34,17 +32,17 @@ export function SandRenderer({ config, running, canvasSize }: Props) {
     const cells = cmToCells(config.sizeCm, GRID);
     const mask = createMask(config.shape, GRID, cells);
     engineRef.current = createEngine(GRID, GRID, mask);
-    particlesRef.current = createSandParticles(PARTICLE_COUNT, mask, GRID);
+    particlesRef.current = createSandParticles(config.sandCount, mask, GRID);
   }, [config.shape, config.sizeCm]);
 
   useEffect(() => {
     resetEngineState(engineRef.current);
     particlesRef.current = createSandParticles(
-      PARTICLE_COUNT,
+      config.sandCount,
       engineRef.current.mask,
       GRID,
     );
-  }, [config.speakerX, config.speakerY, config.frequency]);
+  }, [config.speakerX, config.speakerY, config.frequency, config.sandCount]);
 
   const render = useCallback(() => {
     const eng = engineRef.current;

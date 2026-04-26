@@ -5,8 +5,8 @@ import {
   GRID,
   createEngine,
   resetEngineState,
-  stepPulsed,
-  triggerPulse,
+  stepContinuous,
+  getMax,
   getAbsMax,
   type CymaticEngine,
 } from "@/lib/cymaticEngine";
@@ -17,8 +17,8 @@ import {
 } from "@/lib/sandParticles";
 import type { SimConfig, TimelapseRender } from "@/lib/waveSimulation";
 
-const PARTICLE_COUNT = 1800;
-const PULSE_INTERVAL_MS = 3500;
+const TARGET_SIM_STEPS_PER_SEC = 300;
+const BASE_RMS_ALPHA = 0.04;
 
 interface Props {
   config: SimConfig;
@@ -36,32 +36,38 @@ export function TimelapseRenderer({ config, running, canvasSize }: Props) {
   const stepAccumRef = useRef(0);
   const particlesRef = useRef<SandParticle[]>([]);
   const peakRef = useRef(0.5);
-  const lastPulseClockRef = useRef(0);
   const lastFrameClockRef = useRef(0);
+  const elapsedSimStepsRef = useRef(0);
 
   useEffect(() => {
     const cells = cmToCells(config.sizeCm, GRID);
     const mask = createMask(config.shape, GRID, cells);
     engineRef.current = createEngine(GRID, GRID, mask);
-    particlesRef.current = createSandParticles(PARTICLE_COUNT, mask, GRID);
+    particlesRef.current = createSandParticles(config.sandCount, mask, GRID);
     stepAccumRef.current = 0;
     peakRef.current = 0.5;
-    lastPulseClockRef.current = 0;
     lastFrameClockRef.current = 0;
+    elapsedSimStepsRef.current = 0;
   }, [config.shape, config.sizeCm]);
 
   useEffect(() => {
     resetEngineState(engineRef.current);
     particlesRef.current = createSandParticles(
-      PARTICLE_COUNT,
+      config.sandCount,
       engineRef.current.mask,
       GRID,
     );
     stepAccumRef.current = 0;
     peakRef.current = 0.5;
-    lastPulseClockRef.current = 0;
     lastFrameClockRef.current = 0;
-  }, [config.speakerX, config.speakerY, config.timelapseRender]);
+    elapsedSimStepsRef.current = 0;
+  }, [
+    config.speakerX,
+    config.speakerY,
+    config.frequency,
+    config.timelapseRender,
+    config.sandCount,
+  ]);
 
   const render = useCallback(() => {
     const eng = engineRef.current;
@@ -76,36 +82,37 @@ export function TimelapseRenderer({ config, running, canvasSize }: Props) {
     lastFrameClockRef.current = now;
 
     if (running) {
-      if (lastPulseClockRef.current === 0 || now - lastPulseClockRef.current >= PULSE_INTERVAL_MS) {
-        triggerPulse(eng, config.speakerX, config.speakerY, 4.0, 2.5);
-        lastPulseClockRef.current = now;
-      }
-
-      const baseStepsPerSecond = 300;
-      stepAccumRef.current += (realDt / 1000) * baseStepsPerSecond * config.timeDilation;
-      const steps = Math.floor(stepAccumRef.current);
+      stepAccumRef.current +=
+        (realDt / 1000) * TARGET_SIM_STEPS_PER_SEC * config.timeDilation;
+      const steps = Math.min(80, Math.floor(stepAccumRef.current));
       stepAccumRef.current -= steps;
 
       if (steps > 0) {
-        stepPulsed(eng, {
+        const rmsAlpha = BASE_RMS_ALPHA * Math.min(1, config.timeDilation * 4);
+        stepContinuous(eng, {
+          speakerX: config.speakerX,
+          speakerY: config.speakerY,
+          frequency: config.frequency,
+          amplitude: 1.0,
           speed: 0.5,
-          damping: 0.9985,
+          damping: 0.998,
           dt: 1.0,
-          subSteps: Math.min(steps, 50),
+          subSteps: steps,
+          rmsAlpha,
         });
+        elapsedSimStepsRef.current += steps;
 
         if (config.timelapseRender === "sand") {
-          const absField = absFieldFromCurrent(eng);
-          const fieldMax = Math.max(...absField) || 1;
+          const fieldMax = getMax(eng.rms) || 1;
           updateSand(particlesRef.current, {
-            field: absField,
+            field: eng.rms,
             mask: eng.mask,
             gridSize: GRID,
             fieldMax,
-            strength: 1.2,
-            jitter: 0.5,
-            damping: 0.8,
-            settleThreshold: 0.08,
+            strength: 1.4,
+            jitter: 0.45,
+            damping: 0.82,
+            settleThreshold: 0.07,
           });
         }
       }
@@ -114,18 +121,21 @@ export function TimelapseRenderer({ config, running, canvasSize }: Props) {
     const absMax = getAbsMax(eng.current);
     peakRef.current = peakRef.current * 0.92 + Math.max(absMax, 0.05) * 0.08;
 
-    if (config.timelapseRender === "heatmap" || config.timelapseRender === "water") {
-      renderField(ctx, eng, peakRef.current, config.timelapseRender, offscreenRef, canvas.width, canvas.height);
+    if (config.timelapseRender === "heatmap") {
+      renderHeatmap(ctx, eng, offscreenRef, canvas.width, canvas.height);
+    } else if (config.timelapseRender === "water") {
+      renderWater(ctx, eng, peakRef.current, offscreenRef, canvas.width, canvas.height);
     } else {
       renderSandField(ctx, eng, particlesRef.current, canvas.width, canvas.height);
     }
 
-    drawSpeaker(ctx, config.speakerX, config.speakerY, canvas.width, canvas.height, eng.simTime - eng.lastPulseTime);
+    drawSpeaker(ctx, config.speakerX, config.speakerY, canvas.width, canvas.height);
 
     ctx.fillStyle = "rgba(180,200,255,0.75)";
     ctx.font = "11px Inter, sans-serif";
     const speedTxt = config.timeDilation >= 1 ? "1×" : `${(1 / config.timeDilation).toFixed(0)}× slower`;
-    ctx.fillText(`Pulse #${eng.pulseCount} · ${speedTxt}`, 10, canvas.height - 10);
+    const elapsedSec = (elapsedSimStepsRef.current / TARGET_SIM_STEPS_PER_SEC).toFixed(1);
+    ctx.fillText(`Sim t = ${elapsedSec}s · ${speedTxt}`, 10, canvas.height - 10);
   }, [config, running]);
 
   useEffect(() => {
@@ -148,31 +158,67 @@ export function TimelapseRenderer({ config, running, canvasSize }: Props) {
   );
 }
 
-function absFieldFromCurrent(eng: CymaticEngine): Float32Array {
-  const out = new Float32Array(eng.current.length);
-  for (let i = 0; i < out.length; i++) {
-    const v = eng.current[i];
-    out[i] = v < 0 ? -v : v;
-  }
-  return out;
-}
-
-function renderField(
-  ctx: CanvasRenderingContext2D,
-  eng: CymaticEngine,
-  peak: number,
-  mode: TimelapseRender,
-  offscreenRef: React.MutableRefObject<HTMLCanvasElement | null>,
-  W: number,
-  H: number,
-) {
-  if (!offscreenRef.current) {
+function ensureOffscreen(
+  ref: MutableRefObject<HTMLCanvasElement | null>,
+): HTMLCanvasElement {
+  if (!ref.current) {
     const oc = document.createElement("canvas");
     oc.width = GRID;
     oc.height = GRID;
-    offscreenRef.current = oc;
+    ref.current = oc;
   }
-  const offscreen = offscreenRef.current;
+  return ref.current;
+}
+
+function renderHeatmap(
+  ctx: CanvasRenderingContext2D,
+  eng: CymaticEngine,
+  offscreenRef: MutableRefObject<HTMLCanvasElement | null>,
+  W: number,
+  H: number,
+) {
+  const offscreen = ensureOffscreen(offscreenRef);
+  const offCtx = offscreen.getContext("2d")!;
+  const imageData = offCtx.createImageData(GRID, GRID);
+  const data = imageData.data;
+  const maxRms = getMax(eng.rms) || 1;
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const idx = y * GRID + x;
+      const pIdx = idx * 4;
+      if (!eng.mask[y][x]) {
+        data[pIdx] = 14;
+        data[pIdx + 1] = 16;
+        data[pIdx + 2] = 22;
+        data[pIdx + 3] = 255;
+        continue;
+      }
+      const norm = eng.rms[idx] / maxRms;
+      const [r, g, b] = infernoColor(norm);
+      data[pIdx] = r;
+      data[pIdx + 1] = g;
+      data[pIdx + 2] = b;
+      data[pIdx + 3] = 255;
+    }
+  }
+  offCtx.putImageData(imageData, 0, 0);
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(offscreen, 0, 0, W, H);
+}
+
+function renderWater(
+  ctx: CanvasRenderingContext2D,
+  eng: CymaticEngine,
+  peak: number,
+  offscreenRef: MutableRefObject<HTMLCanvasElement | null>,
+  W: number,
+  H: number,
+) {
+  const offscreen = ensureOffscreen(offscreenRef);
   const offCtx = offscreen.getContext("2d")!;
   const imageData = offCtx.createImageData(GRID, GRID);
   const data = imageData.data;
@@ -190,24 +236,21 @@ function renderField(
         continue;
       }
       const v = eng.current[idx] / norm;
-      const clamped = Math.max(-1.5, Math.min(1.5, v));
-      let r: number, g: number, b: number;
-      if (mode === "heatmap") {
-        [r, g, b] = divergingColor(clamped);
-      } else {
-        const xPrev = x > 0 ? eng.current[idx - 1] / norm : v;
-        const yPrev = y > 0 ? eng.current[idx - GRID] / norm : v;
-        const slope = clamped - 0.6 * xPrev - 0.4 * yPrev;
-        const baseR = 12;
-        const baseG = 36;
-        const baseB = 78;
-        const highlight = Math.max(0, slope) * 220;
-        const shadow = Math.max(0, -slope) * 50;
-        const surfaceTint = Math.max(0, clamped) * 60;
-        r = Math.min(255, Math.max(0, baseR - shadow + highlight * 0.6));
-        g = Math.min(255, Math.max(0, baseG - shadow * 0.5 + highlight * 0.85 + surfaceTint));
-        b = Math.min(255, Math.max(0, baseB + surfaceTint * 1.2 + highlight * 0.9));
-      }
+      const xPrev = x > 0 ? eng.current[idx - 1] / norm : v;
+      const yPrev = y > 0 ? eng.current[idx - GRID] / norm : v;
+      const slope = v - 0.6 * xPrev - 0.4 * yPrev;
+
+      const baseR = 12;
+      const baseG = 36;
+      const baseB = 78;
+      const highlight = Math.max(0, slope) * 220;
+      const shadow = Math.max(0, -slope) * 50;
+      const surfaceTint = Math.max(0, v) * 60;
+
+      const r = Math.min(255, Math.max(0, baseR - shadow + highlight * 0.6));
+      const g = Math.min(255, Math.max(0, baseG - shadow * 0.5 + highlight * 0.85 + surfaceTint));
+      const b = Math.min(255, Math.max(0, baseB + surfaceTint * 1.2 + highlight * 0.9));
+
       data[pIdx] = r;
       data[pIdx + 1] = g;
       data[pIdx + 2] = b;
@@ -255,22 +298,26 @@ function renderSandField(
   }
 }
 
-function divergingColor(v: number): [number, number, number] {
-  const a = Math.abs(v);
-  const intensity = Math.min(1, a);
-  if (v >= 0) {
-    return [
-      Math.round(40 + intensity * 215),
-      Math.round(20 + intensity * 130),
-      Math.round(15 + intensity * 30),
-    ];
-  } else {
-    return [
-      Math.round(15 + intensity * 30),
-      Math.round(40 + intensity * 130),
-      Math.round(40 + intensity * 215),
-    ];
+function infernoColor(t: number): [number, number, number] {
+  const v = Math.max(0, Math.min(1, t));
+  if (v < 0.15) {
+    const s = v / 0.15;
+    return [Math.round(s * 50), Math.round(s * 8), Math.round(60 + s * 60)];
   }
+  if (v < 0.35) {
+    const s = (v - 0.15) / 0.2;
+    return [Math.round(50 + s * 110), Math.round(8 + s * 22), Math.round(120 + s * 20)];
+  }
+  if (v < 0.55) {
+    const s = (v - 0.35) / 0.2;
+    return [Math.round(160 + s * 70), Math.round(30 + s * 35), Math.round(140 - s * 80)];
+  }
+  if (v < 0.78) {
+    const s = (v - 0.55) / 0.23;
+    return [Math.round(230 + s * 25), Math.round(65 + s * 110), Math.round(60 - s * 40)];
+  }
+  const s = (v - 0.78) / 0.22;
+  return [255, Math.round(175 + s * 75), Math.round(20 + s * 200)];
 }
 
 function drawSpeaker(
@@ -279,18 +326,9 @@ function drawSpeaker(
   sy: number,
   W: number,
   H: number,
-  timeSinceLastPulse: number,
 ) {
   const x = (sx / GRID) * W;
   const y = (sy / GRID) * H;
-  if (timeSinceLastPulse >= 0 && timeSinceLastPulse < 80) {
-    const t = timeSinceLastPulse / 80;
-    ctx.beginPath();
-    ctx.arc(x, y, 8 + t * 14, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(255,225,90,${0.6 * (1 - t)})`;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
   ctx.beginPath();
   ctx.arc(x, y, 5, 0, Math.PI * 2);
   ctx.fillStyle = "rgba(255,225,90,0.95)";

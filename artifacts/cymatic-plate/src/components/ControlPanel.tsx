@@ -10,6 +10,8 @@ import {
   cmToCells,
   MIN_CM,
   MAX_CM,
+  MIN_SAND,
+  MAX_SAND,
 } from "@/lib/waveSimulation";
 import { GRID } from "@/lib/cymaticEngine";
 
@@ -212,6 +214,30 @@ export function ControlPanel({ config, running, onConfigChange, onToggleRunning,
           ))}
         </div>
       </div>
+
+      {(config.mode === "sand" ||
+        (config.mode === "timelapse" && config.timelapseRender === "sand")) && (
+        <div>
+          <SectionLabel>
+            Sand Grains{" "}
+            <span className="text-muted-foreground font-normal">{config.sandCount}</span>
+          </SectionLabel>
+          <input
+            type="range"
+            min={MIN_SAND}
+            max={MAX_SAND}
+            step={50}
+            value={config.sandCount}
+            onChange={e => onConfigChange({ sandCount: parseInt(e.target.value) })}
+            className="w-full accent-primary"
+            data-testid="slider-sand-count"
+          />
+          <div className="flex justify-between text-xs text-muted-foreground mt-1">
+            <span>{MIN_SAND} (sparse)</span>
+            <span>{MAX_SAND} (dense)</span>
+          </div>
+        </div>
+      )}
 
       {config.mode === "timelapse" && (
         <div className="border border-border rounded-lg p-3 space-y-3 bg-secondary/20">
