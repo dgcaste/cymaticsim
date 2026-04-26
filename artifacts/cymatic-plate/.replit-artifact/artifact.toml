@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Cymatic Plate Simulator"
+version = "1.0.0"
+id = "artifacts/cymatic-plate"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 24197
+
+[services.development]
+run = "pnpm --filter @workspace/cymatic-plate run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/cymatic-plate", "run", "build" ]
+publicDir = "artifacts/cymatic-plate/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "24197"
+BASE_PATH = "/"
